@@ -1,0 +1,7 @@
+__pycache__/
+venv/
+.venv/
+crm.db
+.secret
+.vercel/
+.env*

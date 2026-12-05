@@ -163,7 +163,7 @@ def init():
             print(f"\n*** Contraseña inicial generada: {pw} ***\n")
         mail = os.environ.get("CRM_ADMIN_EMAIL", "ccrocal@gmail.com").strip().lower()
         n = now()
-        c.x("insert into users(name,email,pw,role,created) values(?,?,?,?,?)", ("LUIS ROMERO", mail, generate_password_hash(pw), "admin", n))
+        c.x("insert into users(name,email,pw,role,created) values(?,?,?,?,?)", (os.environ.get("CRM_ADMIN_NAME", "LUIS ROMERO"), mail, generate_password_hash(pw), "admin", n))
         print(f"Usuario inicial: {mail}")
         for i, (s, ty) in enumerate([("Consultoría", "Seguimiento"), ("Seguimiento", "Seguimiento"), ("Envío de Cotización", "Seguimiento"), ("Anticipo y firma de contrato", "Seguimiento"), ("Ejecución del servicio", "Seguimiento"), ("Servicio Post Venta", "Seguimiento"), ("Completado", "Completado"), ("Seguimiento Largo Plazo", "Seguimiento"), ("No interesado", "Fallido"), ("Sin Contacto", "Fallido")]):
             c.x("insert into stages(name,type,pos,created,updated) values(?,?,?,?,?)", (s, ty, i, n, n))
@@ -242,6 +242,17 @@ def logout():
 def whoami():
     u = me()
     return jsonify(u) if u else (jsonify(error="No autenticado"), 401)
+
+
+@app.put("/api/profile")
+def profile():
+    j = request.get_json(silent=True) or {}
+    name = (j.get("name") or "").strip()
+    if not name:
+        return jsonify(error="El nombre es requerido"), 400
+    db().x("update users set name=?,phone=?,cell=? where id=?", (name, (j.get("phone") or "").strip(), (j.get("cell") or "").strip(), session["uid"]))
+    db().commit()
+    return jsonify(ok=1)
 
 
 @app.post("/api/password")
