@@ -6,7 +6,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DB = os.environ.get("CRM_DB", os.path.join(BASE, "crm.db"))
-DATABASE_URL = os.environ.get("DATABASE_URL") or os.environ.get("POSTGRES_URL")
+DATABASE_URL = next((os.environ[k] for k in ("DATABASE_URL", "POSTGRES_URL", "POSTGRES_URL_NON_POOLING", "POSTGRES_PRISMA_URL", "DATABASE_URL_UNPOOLED") if os.environ.get(k)), None)
 PG = bool(DATABASE_URL)          # Postgres (Vercel/Neon) si hay URL; si no, SQLite local
 ON_VERCEL = bool(os.environ.get("VERCEL"))
 if PG:
@@ -189,7 +189,14 @@ def init():
 @app.before_request
 def guard():
     if request.path.startswith("/api/"):
-        init()
+        if ON_VERCEL and not PG:
+            return jsonify(error="Falta DATABASE_URL: conecta la base Neon al proyecto o agrégala en Environment Variables y haz Redeploy"), 500
+        try:
+            init()
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return jsonify(error=f"Error de base de datos ({type(e).__name__}): {str(e)[:150]}"), 500
         if request.path not in ("/api/login", "/api/health") and "uid" not in session:
             return jsonify(error="No autenticado"), 401
 
