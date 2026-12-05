@@ -248,9 +248,77 @@ def whoami():
 def profile():
     j = request.get_json(silent=True) or {}
     name = (j.get("name") or "").strip()
-    if not name:
-        return jsonify(error="El nombre es requerido"), 400
-    db().x("update users set name=?,phone=?,cell=? where id=?", (name, (j.get("phone") or "").strip(), (j.get("cell") or "").strip(), session["uid"]))
+    email = (j.get("email") or "").strip().lower()
+    if not name or "@" not in email:
+        return jsonify(error="Nombre y un correo válido son requeridos"), 400
+    try:
+        db().x("update users set name=?,email=?,phone=?,cell=? where id=?", (name, email, (j.get("phone") or "").strip(), (j.get("cell") or "").strip(), session["uid"]))
+        db().commit()
+    except IntegrityErr:
+        return jsonify(error="Ese correo ya está en uso"), 400
+    return jsonify(ok=1)
+
+
+def admins_left(exclude=None):
+    return db().one("select count(*) as n from users where role='admin' and active=1 and id<>?", (exclude or 0,))["n"]
+
+
+@app.put("/api/users/<int:i>")
+def user_edit(i):
+    if not admin():
+        return jsonify(error="Solo administradores"), 403
+    j = request.get_json(silent=True) or {}
+    u = db().one("select * from users where id=?", (i,))
+    if not u:
+        return jsonify(error="Usuario no encontrado"), 404
+    name = (j.get("name") or u["name"]).strip()
+    email = (j.get("email") or u["email"]).strip().lower()
+    role = j.get("role") if j.get("role") in ("admin", "vendedor") else u["role"]
+    active = int(j.get("active", u["active"]))
+    if (role != "admin" or not active) and u["role"] == "admin" and u["active"] and admins_left(i) == 0:
+        return jsonify(error="Debe quedar al menos un administrador activo"), 400
+    pw = u["pw"]
+    if j.get("password"):
+        if len(j["password"]) < 8:
+            return jsonify(error="La contraseña debe tener 8+ caracteres"), 400
+        pw = generate_password_hash(j["password"])
+    try:
+        db().x("update users set name=?,email=?,role=?,active=?,pw=? where id=?", (name, email, role, active, pw, i))
+        db().commit()
+    except IntegrityErr:
+        return jsonify(error="Ese correo ya está en uso"), 400
+    return jsonify(ok=1)
+
+
+@app.delete("/api/users/<int:i>")
+def user_del(i):
+    if not admin():
+        return jsonify(error="Solo administradores"), 403
+    if i == session["uid"]:
+        return jsonify(error="No puedes eliminar tu propio usuario"), 400
+    u = db().one("select * from users where id=?", (i,))
+    if not u:
+        return jsonify(error="Usuario no encontrado"), 404
+    if u["role"] == "admin" and u["active"] and admins_left(i) == 0:
+        return jsonify(error="Debe quedar al menos un administrador activo"), 400
+    for t in ("contacts", "opps", "actions"):
+        db().x(f"update {t} set assigned=? where assigned=?", (session["uid"], i))
+    db().x("delete from users where id=?", (i,))
+    log(f"Usuario eliminado: {u['name']}.")
+    db().commit()
+    return jsonify(ok=1)
+
+
+@app.post("/api/reassign")
+def reassign():
+    if not admin():
+        return jsonify(error="Solo administradores"), 403
+    j = request.get_json(silent=True) or {}
+    a, b = int(j.get("from") or 0), int(j.get("to") or 0)
+    if not a or not b or a == b:
+        return jsonify(error="Elige dos usuarios distintos"), 400
+    for t in ("contacts", "opps", "actions"):
+        db().x(f"update {t} set assigned=?,updated=? where assigned=?" if t != "actions" else "update actions set assigned=?,updated=? where assigned=? and done=0", (b, now(), a))
     db().commit()
     return jsonify(ok=1)
 
@@ -325,8 +393,11 @@ def update(t, i):
     if t not in T or (t in ADMIN_ONLY and not admin()):
         return jsonify(error="No permitido"), 403
     d = clean(t, request.get_json(silent=True) or {})
+    old = db().one("select name from stages where id=?", (i,)) if t == "stages" else None
     d["updated"] = now()
     db().x(f"update {t} set {','.join(chr(34) + k + chr(34) + '=?' for k in d)} where id=?", [*d.values(), i])
+    if old and d.get("name") and d["name"] != old["name"]:
+        db().x("update opps set stage=? where stage=?", (d["name"], old["name"]))
     if t == "contacts":
         log(f"Ha editado un prospecto/cliente (#{i}).")
     db().commit()
@@ -337,6 +408,10 @@ def update(t, i):
 def delete(t, i):
     if t not in T or (t in ADMIN_ONLY and not admin()):
         return jsonify(error="No permitido"), 403
+    if t == "stages":
+        st = db().one("select name from stages where id=?", (i,))
+        if st and db().one("select count(*) as n from opps where stage=?", (st["name"],))["n"]:
+            return jsonify(error="Hay oportunidades en esta etapa; muévelas antes de eliminarla"), 400
     if t == "contacts":
         db().x("update contacts set deleted=1,updated=? where id=?", (now(), i))
         log(f"Prospecto/cliente eliminado (#{i}).")
